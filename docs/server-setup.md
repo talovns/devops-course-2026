@@ -198,3 +198,99 @@ location /app/ {
 Завершающий `/` в `proxy_pass` заменяет префикс: запрос `https://devops.local/app/health` передаётся приложению как `/health`. Применение: `sudo nginx -t && sudo systemctl reload nginx`. Если контейнер приложения остановлен, nginx отвечает `502 Bad Gateway`, в `/var/log/nginx/devops-site.error.log` запись `connect() failed (111: Connection refused) while connecting to upstream`.
 
 Публикация `-p 5001:5000` (на всех адресах) обходит UFW: Docker добавляет собственные правила в iptables до цепочек UFW. Поэтому порт приложения публикуется только на `127.0.0.1`, а наружу ресурс доступен через nginx по HTTPS (порт 443).
+
+## 10. Ansible
+
+В рамках ПР № 11 выполнена автоматизация настройки сервера
+и развёртывания приложения из ПР № 10.
+
+Развёртывание выполняется после восстановления снимка
+01-clean-install. Разделы 1–9 описывают предыдущие этапы
+настройки сервера.
+
+| Параметр | Значение |
+|---|---|
+| Управляющий узел | Ubuntu WSL, Ansible Core 2.20.1 |
+| Управляемый узел | devops-vm, Ubuntu Server 26.04.1 LTS, amd64 |
+| IP-адрес | 192.168.56.101 |
+| Каталог автоматизации | ansible/ |
+| Bootstrap inventory | inventory/bootstrap.ini, пользователь student |
+| Production inventory | inventory/prod.ini, пользователь devops |
+| Авторизация | SSH-ключ ~/.ssh/devops_vm |
+| Основной playbook | site.yml |
+| Проверочный playbook | verify.yml |
+| Docker Engine | 29.10.1, официальный репозиторий Docker |
+| Nginx | 1.28.3, reverse proxy на порту 80 |
+| Образ приложения | ghcr.io/talovns/devops-ci-app |
+| SHA-тег | 2bb27bbba9fff69fc0e27a838690607612a55847 |
+| Контейнер | devops-ci-app |
+| Порт приложения | 127.0.0.1:5000 |
+| Разрешённые порты UFW | 22/tcp, 80/tcp |
+| Health-check | /health, HTTP 200, status: ok |
+
+### Роли Ansible
+
+- base — установка базовых пакетов и Docker Engine.
+- ssh — создание пользователя devops, установка SSH-ключа,
+  защита SSH, настройка sudo и UFW.
+- nginx — настройка обратного прокси и обработчиков.
+- app — загрузка образа, запуск контейнера и health-check.
+
+### Команды развёртывания
+
+Выполняются на управляющем узле WSL:
+
+```bash
+cd ~/devops-course-2026/ansible
+ansible-galaxy collection install -r requirements.yml
+
+# Первичное развёртывание
+ansible-playbook -i inventory/bootstrap.ini site.yml --ask-pass --ask-become-pass
+
+# Повторное развёртывание
+ansible-playbook site.yml
+
+# Аудит конфигурации
+ansible-playbook verify.yml
+
+# Проверка приложения
+curl -i http://192.168.56.101/
+curl -i http://192.168.56.101/health
+```
+
+### Особенности окружения
+
+Вместо Ubuntu 24.04 используется Ubuntu 26.04.1 LTS.
+Для совместимости Ansible с механизмом повышения привилегий
+выполнено переключение с sudo-rs на классический sudo:
+
+```bash
+sudo apt install -y sudo
+sudo update-alternatives --set sudo /usr/bin/sudo.ws
+```
+
+Парольная защита sudo при этом сохранена для пользователя student.
+Пароли и приватные SSH-ключи в репозитории не хранятся.
+
+### Результаты испытаний
+
+| Испытание | Результат |
+|---|---|
+| Первичное развёртывание | ok=27, changed=18, failed=0 |
+| Повторный запуск | ok=24, changed=0, failed=0 |
+| Восстановление после ручного вмешательства | ok=26, changed=3, failed=0 |
+| Загрузка несуществующего образа | changed=0, failed=1, старый контейнер сохранён |
+| Возвращение штатной конфигурации | ok=24, changed=0, failed=0 |
+| Два последовательных аудита | ok=7, changed=0, failed=0 |
+| Аудит остановленного контейнера | ok=4, changed=0, failed=1 |
+| Восстановление остановленного контейнера | ok=24, changed=1, failed=0 |
+| Заключительный аудит | ok=7, changed=0, failed=0 |
+
+Подтверждена идемпотентность автоматизации, возможность
+восстановления конфигурации и сохранение работающего контейнера
+при ошибке загрузки нового образа.
+
+Проверочный playbook verify.yml обнаруживает нарушения
+конфигурации SSH, остановку контейнера и ошибки health-check,
+не изменяя конфигурацию сервера.
+

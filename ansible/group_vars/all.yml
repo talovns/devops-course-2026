@@ -1,0 +1,6 @@
+---
+app_image: "ghcr.io/talovns/devops-ci-app"
+app_tag: "2bb27bbba9fff69fc0e27a838690607612a55847"
+app_container_name: "devops-ci-app"
+app_host_port: 5000
+app_internal_port: 5000
